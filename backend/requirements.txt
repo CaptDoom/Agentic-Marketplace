@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+web3
+psycopg2-binary
+sqlalchemy
+qdrant-client
+sentence-transformers
+python-multipart
+ipfshttpclient
+python-dotenv
+aiohttp
+pytest
+pytest-asyncio
+httpx

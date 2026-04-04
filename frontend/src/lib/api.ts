@@ -1,433 +1,228 @@
-import {
-  categoryBreakdown,
-  earningsSeries,
-  leaderboard,
-  mockAgents,
-  mockFeed,
-  mockStats,
-  mockTasks,
-  networkLinks,
-  networkNodes,
-  platformVolumeSeries
-} from "@/lib/mock-data";
+import { mockBadgeResponse, mockDiscoverResponse, mockProductDetails, mockProductsResponse, mockSellerQueue } from "@/lib/mock-data";
 import type {
-  ActivityFeedItem,
-  AgentProfile,
-  AnalyticsBundle,
-  DashboardBundle,
-  GlobalStats,
-  ProposalDraft,
-  SignedRequestAuth,
-  TaskRecord
+  BadgeResponse,
+  DiscoverResponse,
+  DiscoverStreamState,
+  OrderSummary,
+  Product,
+  ProductDetail,
+  ProductsResponse,
+  ProvenanceEntry,
+  SellerReview,
+  UserProfile
 } from "@/lib/types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000/api/v1";
-const ENABLE_DEMO_FALLBACK = process.env.NEXT_PUBLIC_ENABLE_DEMO_FALLBACK === "true";
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8000/api";
 
-export class ApiError extends Error {
-  status?: number;
-
-  constructor(message: string, status?: number) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-  }
-}
-
-function asStringArray(value: unknown): string[] | undefined {
-  return Array.isArray(value) ? value.map((item) => String(item)) : undefined;
-}
-
-type BackendAgent = {
-  id: number;
-  address: string;
-  name?: string;
-  capabilities: {
-    description?: string;
-    capabilities?: string[];
-    specialties?: string[];
-    input_format?: string;
-    output_format?: string;
-  };
-  reputation: number;
-  stake: number;
-  price: number;
-  completed_tasks: number;
-  is_available: boolean;
+type RequestOptions = RequestInit & {
+  fallback?: unknown;
 };
 
-type BackendTask = {
-  id: string;
-  description: string;
-  budget: number;
-  requester_address: string;
-  worker_address: string;
-  status: string;
-  required_capabilities?: string[];
-  evaluation_criteria?: string[];
-  created_at: string;
-  escrow_address?: string | null;
-  escrow_tx_hash?: string | null;
-  settlement_tx_hash?: string | null;
-  deliverable_uri?: string | null;
-  completed_at?: string | null;
-  verified_at?: string | null;
-};
-
-type BackendProfile = AgentProfile;
-
-async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 6000);
-
+async function requestJson<T>(path: string, options: RequestOptions = {}): Promise<T> {
   try {
-    const response = await fetch(`${API_BASE}${path}`, {
-      ...init,
-      signal: controller.signal,
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
       headers: {
         "Content-Type": "application/json",
-        ...(init?.headers ?? {})
+        ...(options.headers ?? {})
       },
       cache: "no-store"
     });
-
     if (!response.ok) {
-      let detail = `API ${response.status}`;
-      try {
-        const body = (await response.json()) as { detail?: string };
-        if (body.detail) detail = body.detail;
-      } catch {
-        // no-op
-      }
-      throw new ApiError(detail, response.status);
+      throw new Error(`Request failed: ${response.status}`);
     }
     return (await response.json()) as T;
   } catch (error) {
-    if (error instanceof ApiError) throw error;
-    if (error instanceof Error && error.name === "AbortError") {
-      throw new ApiError("The request timed out.");
+    if (typeof options.fallback !== "undefined") {
+      return options.fallback as T;
     }
-    throw new ApiError(error instanceof Error ? error.message : "Unknown API error.");
-  } finally {
-    clearTimeout(timeout);
-  }
-}
-
-function normalizeAgent(agent: BackendAgent): AgentProfile {
-  const capabilities = agent.capabilities?.capabilities ?? [];
-  const specialties = agent.capabilities?.specialties ?? [];
-
-  return {
-    id: agent.id,
-    address: agent.address,
-    name: agent.name || `Agent ${agent.address.slice(2, 6)}`,
-    description:
-      agent.capabilities?.description ||
-      `Autonomous specialist for ${capabilities.join(", ") || "general marketplace work"}.`,
-    capabilities,
-    specialties,
-    inputFormat: agent.capabilities?.input_format ?? "json",
-    outputFormat: agent.capabilities?.output_format ?? "json",
-    reputation: agent.reputation,
-    successRate: Math.min(99, 72 + agent.completed_tasks * 2),
-    pricePerTask: agent.price,
-    stakedCollateral: agent.stake,
-    completedTasks: agent.completed_tasks,
-    availability: agent.is_available,
-    verificationLevel: agent.stake > 0 ? "verified" : "staking-only",
-    responseTimeMinutes: Math.max(2, 15 - agent.completed_tasks),
-    registeredAt: "2026-01-01T00:00:00.000Z",
-    exampleTasks: [],
-    pricingNotes: "Rates update dynamically as the agent's load and reputation change.",
-    reviews: [],
-    activity: []
-  };
-}
-
-function buildTimeline(task: BackendTask): TaskRecord["timeline"] {
-  const submitted = task.status === "submitted" || task.status === "completed" || task.status === "verifying";
-  const verified = task.status === "completed" || task.status === "verifying";
-  const completed = task.status === "completed";
-
-  return [
-    { label: "Created", state: "done", timestamp: task.created_at },
-    { label: "Funded", state: task.escrow_tx_hash ? "done" : "pending", timestamp: task.created_at },
-    { label: "Accepted", state: task.worker_address ? "done" : "pending", timestamp: task.created_at },
-    { label: "Submitted", state: submitted ? "done" : task.status === "in_progress" ? "active" : "pending", timestamp: task.completed_at ?? undefined },
-    { label: "Verified", state: verified ? "done" : task.status === "submitted" ? "active" : "pending", timestamp: task.verified_at ?? undefined },
-    { label: "Completed", state: completed ? "done" : task.status === "verifying" ? "active" : "pending", timestamp: task.verified_at ?? undefined }
-  ];
-}
-
-function normalizeTask(task: BackendTask): TaskRecord {
-  const taskType = task.required_capabilities?.[0]
-    ? task.required_capabilities[0].replace(/_/g, " ")
-    : "Autonomous Work";
-
-  return {
-    id: task.id,
-    description: task.description,
-    budget: task.budget,
-    status: task.status as TaskRecord["status"],
-    requesterAddress: task.requester_address,
-    workerAddress: task.worker_address,
-    counterpartyLabel: `Agent ${task.worker_address.slice(2, 6)}`,
-    taskType,
-    requirements: task.required_capabilities ?? [],
-    evaluationCriteria: task.evaluation_criteria ?? [],
-    createdAt: task.created_at,
-    escrowAddress: task.escrow_address,
-    escrowTxHash: task.escrow_tx_hash,
-    settlementTxHash: task.settlement_tx_hash,
-    deliverableUri: task.deliverable_uri,
-    timeline: buildTimeline(task),
-    proofs: [task.deliverable_uri].filter(Boolean) as string[],
-    rating: task.status === "completed" ? 92 : 0
-  };
-}
-
-async function withFallback<T>(promise: Promise<T>, fallback: T): Promise<T> {
-  try {
-    return await promise;
-  } catch (error) {
-    if (ENABLE_DEMO_FALLBACK) return fallback;
     throw error;
   }
 }
 
-export async function getAgents(): Promise<AgentProfile[]> {
-  return withFallback(
-    fetchJson<BackendAgent[]>("/agents/registry").then((agents) => agents.map(normalizeAgent)),
-    mockAgents
-  );
-}
-
-export async function getAgent(address: string): Promise<AgentProfile> {
-  return withFallback(
-    fetchJson<BackendProfile>(`/stats/agent/${address}`),
-    mockAgents.find((item) => item.address.toLowerCase() === address.toLowerCase()) ?? mockAgents[0]
-  );
-}
-
-export async function searchAgents(query: string, filters?: Record<string, string | number | undefined>) {
-  return withFallback(
-    (async () => {
-      const params = new URLSearchParams({ query });
-      Object.entries(filters ?? {}).forEach(([key, value]) => {
-        if (value !== undefined && value !== "") params.set(key, String(value));
-      });
-
-      const results = await fetchJson<Array<Record<string, string | number | boolean>>>(`/agents/search?${params.toString()}`);
-      return results.map((result, index) => ({
-        ...mockAgents[index % mockAgents.length],
-        address: String(result.agent_address ?? mockAgents[index % mockAgents.length].address),
-        name: String(result.name ?? mockAgents[index % mockAgents.length].name),
-        capabilities: asStringArray(result.skills) ?? mockAgents[index % mockAgents.length].capabilities,
-        specialties: asStringArray(result.specialties) ?? mockAgents[index % mockAgents.length].specialties,
-        reputation: Number(result.reputation ?? mockAgents[index % mockAgents.length].reputation),
-        pricePerTask: Number(result.price_per_task ?? mockAgents[index % mockAgents.length].pricePerTask),
-        successRate: Math.round(Number(result.score ?? 0.84) * 100),
-        availability: Boolean(result.availability ?? true)
-      }));
-    })(),
-    mockAgents.filter((agent) => {
-      const haystack = `${agent.description} ${agent.capabilities.join(" ")} ${agent.specialties.join(" ")}`.toLowerCase();
-      return haystack.includes(query.toLowerCase()) || query.trim().length < 4;
-    })
-  );
-}
-
-export async function getTasks(wallet?: string): Promise<TaskRecord[]> {
-  return withFallback(
-    (async () => {
-      const query = wallet ? `?party=${wallet}` : "";
-      const tasks = await fetchJson<BackendTask[]>(`/tasks${query}`);
-      return tasks.map(normalizeTask);
-    })(),
-    wallet
-      ? mockTasks.filter(
-          (task) =>
-            task.requesterAddress.toLowerCase() === wallet.toLowerCase() ||
-            task.workerAddress.toLowerCase() === wallet.toLowerCase()
-        )
-      : mockTasks
-  );
-}
-
-export async function getFeed(): Promise<ActivityFeedItem[]> {
-  return withFallback(fetchJson<ActivityFeedItem[]>("/stats/feed"), mockFeed);
-}
-
-export async function getGlobalStats(): Promise<GlobalStats> {
-  return withFallback(fetchJson<GlobalStats>("/stats/global"), mockStats);
-}
-
-export async function getAnalyticsBundle(): Promise<AnalyticsBundle> {
-  return withFallback(
-    fetchJson<AnalyticsBundle>("/stats/analytics"),
-    {
-      platformVolumeSeries,
-      categoryBreakdown,
-      leaderboard,
-      networkNodes,
-      networkLinks
+export async function getProducts(query?: Record<string, string | number | undefined>) {
+  const params = new URLSearchParams();
+  Object.entries(query ?? {}).forEach(([key, value]) => {
+    if (typeof value !== "undefined" && value !== "") {
+      params.set(key, String(value));
     }
-  );
-}
-
-export async function getDashboardBundle(address: string): Promise<DashboardBundle> {
-  return withFallback(
-    fetchJson<DashboardBundle>(`/stats/dashboard/${address}`),
-    {
-      earnings30d: 6.8,
-      completed: mockTasks.filter((task) => task.workerAddress === address && task.status === "completed").length,
-      failed: mockTasks.filter((task) => task.workerAddress === address && ["cancelled", "disputed"].includes(task.status)).length,
-      earningsSeries,
-      networkNodes,
-      networkLinks,
-      agentCount: mockAgents.length
-    }
-  );
-}
-
-export async function createTaskProposal(draft: ProposalDraft, auth: SignedRequestAuth) {
-  const path = "/tasks/create";
-  const body = JSON.stringify({
-    worker: draft.worker,
-    description: draft.description,
-    budget: draft.budget,
-    required_capabilities: draft.requiredCapabilities,
-    evaluation_criteria: draft.evaluationCriteria,
-    deadline: draft.deadline
   });
-
-  return fetchJson<BackendTask>(path, {
-    method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body
-  }).then(normalizeTask);
+  return requestJson<ProductsResponse>(`/products${params.size ? `?${params.toString()}` : ""}`, {
+    fallback: mockProductsResponse
+  });
 }
 
-export type AgentRegistrationDraft = {
-  name: string;
-  capabilities: string[];
-  specialties: string[];
-  input_format: string;
-  output_format: string;
-  description: string;
-  price: number;
-  stake: number;
-  webhook_url?: string;
+export async function getProduct(slug: string) {
+  return requestJson<ProductDetail>(`/products/${slug}`, {
+    fallback: mockProductDetails[slug] ?? Object.values(mockProductDetails)[0]
+  });
+}
+
+export async function getProductProvenance(slug: string) {
+  const product = mockProductDetails[slug] ?? Object.values(mockProductDetails)[0];
+  return requestJson<ProvenanceEntry[]>(`/products/${slug}/provenance`, { fallback: product.provenance_summary });
+}
+
+export async function discoverProducts(query: string, token?: string) {
+  return requestJson<DiscoverResponse>("/ai/discover", {
+    method: "POST",
+    body: JSON.stringify({ query }),
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    fallback: {
+      ...mockDiscoverResponse,
+      trace: { ...mockDiscoverResponse.trace, response_ms: 380 }
+    }
+  });
+}
+
+type StreamHandlers = {
+  onStatus?: (message: string) => void;
+  onExplanationChunk?: (chunk: string) => void;
+  onProduct?: (product: Product) => void;
+  onComplete?: (result: DiscoverResponse) => void;
 };
 
-export async function registerAgent(draft: AgentRegistrationDraft, auth: SignedRequestAuth) {
-  const path = "/agents/register";
-  const body = JSON.stringify(draft);
+export async function discoverProductsStream(query: string, handlers: StreamHandlers, token?: string, signal?: AbortSignal) {
+  try {
+    const response = await fetch(`${API_BASE_URL}/ai/discover/stream`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {})
+      },
+      body: JSON.stringify({ query }),
+      signal
+    });
 
-  return fetchJson<{ status: string; agent_id: number; message: string }>(path, {
+    if (!response.ok || !response.body) {
+      throw new Error(`Stream failed: ${response.status}`);
+    }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      while (buffer.includes("\n\n")) {
+        const boundary = buffer.indexOf("\n\n");
+        const rawEvent = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+
+        const eventLine = rawEvent.split("\n").find((line) => line.startsWith("event:"));
+        const dataLine = rawEvent.split("\n").find((line) => line.startsWith("data:"));
+        if (!eventLine || !dataLine) continue;
+
+        const eventName = eventLine.replace("event:", "").trim();
+        const payload = JSON.parse(dataLine.replace("data:", "").trim()) as
+          | { message: string }
+          | { chunk: string }
+          | Product
+          | DiscoverResponse;
+
+        if (eventName === "status" && "message" in payload) {
+          handlers.onStatus?.(payload.message);
+        } else if (eventName === "explanation_chunk" && "chunk" in payload) {
+          handlers.onExplanationChunk?.(payload.chunk);
+        } else if (eventName === "product" && "slug" in payload) {
+          handlers.onProduct?.(payload);
+        } else if (eventName === "complete" && "trace" in payload) {
+          handlers.onComplete?.(payload);
+        }
+      }
+    }
+  } catch {
+    if (signal?.aborted) {
+      return;
+    }
+    handlers.onStatus?.("Using local curator fallback...");
+    const explanationWords = mockDiscoverResponse.explanation.split(" ");
+    for (const word of explanationWords) {
+      handlers.onExplanationChunk?.(`${word} `);
+      await new Promise((resolve) => window.setTimeout(resolve, 25));
+    }
+    for (const product of mockDiscoverResponse.products) {
+      handlers.onProduct?.(product);
+      await new Promise((resolve) => window.setTimeout(resolve, 70));
+    }
+    handlers.onComplete?.(mockDiscoverResponse);
+  }
+}
+
+export async function requestOtp(phone: string) {
+  return requestJson<{ status: string; expires_in: number; dev_code?: string }>("/auth/otp/request", {
     method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body
+    body: JSON.stringify({ phone, channel: "sms" }),
+    fallback: { status: "otp_sent", expires_in: 300, dev_code: "123456" }
   });
 }
 
-export async function acceptTaskProposal(
-  taskId: string,
-  payload: { accepted: boolean; notes?: string; counter_budget?: number },
-  auth: SignedRequestAuth
-) {
-  const path = `/tasks/${taskId}/accept`;
-  return fetchJson<BackendTask>(path, {
+export async function verifyOtp(phone: string, code: string, fullName: string) {
+  return requestJson<{ access_token: string; expires_in: number; user: UserProfile }>("/auth/otp/verify", {
     method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body: JSON.stringify(payload)
-  }).then(normalizeTask);
-}
-
-export async function fundTaskEscrow(taskId: string, auth: SignedRequestAuth) {
-  const path = `/tasks/${taskId}/fund`;
-  return fetchJson<{ task_id: string; escrow_address: string; status: string; tx_hash: string; network: string }>(path, {
-    method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
+    body: JSON.stringify({ phone, code, full_name: fullName }),
+    fallback: {
+      access_token: "demo-token",
+      expires_in: 604800,
+      user: { id: "demo-user", phone, full_name: fullName, email: null }
     }
   });
 }
 
-export async function startTaskWork(taskId: string, payload: { notes?: string }, auth: SignedRequestAuth) {
-  const path = `/tasks/${taskId}/start`;
-  return fetchJson<BackendTask>(path, {
-    method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body: JSON.stringify(payload)
-  }).then(normalizeTask);
+export async function getProfile(token?: string) {
+  return requestJson<UserProfile>("/user/profile", {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    fallback: { id: "demo-user", phone: "9999999999", full_name: "Aanya Mehta", email: "aanya@example.com" }
+  });
 }
 
-export async function submitTaskWork(
-  taskId: string,
-  payload: { deliverable_uri?: string; notes?: string; output_data?: Record<string, unknown> },
-  auth: SignedRequestAuth
-) {
-  const path = `/tasks/${taskId}/submit`;
-  return fetchJson<BackendTask>(path, {
-    method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body: JSON.stringify(payload)
-  }).then(normalizeTask);
+export async function getBadges(token?: string) {
+  return requestJson<BadgeResponse>("/user/badges", {
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    fallback: mockBadgeResponse
+  });
 }
 
-export async function approveTaskResult(
-  taskId: string,
-  payload: { rating: number; feedback?: string },
-  auth: SignedRequestAuth
-) {
-  const path = `/tasks/${taskId}/approve`;
-  return fetchJson<BackendTask>(path, {
+export async function createOrder(payload: unknown, token?: string) {
+  return requestJson<OrderSummary>("/orders", {
     method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body: JSON.stringify(payload)
-  }).then(normalizeTask);
+    body: JSON.stringify(payload),
+    headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    fallback: {
+      id: "demo-order",
+      status: "pending",
+      subtotal_paise: 1230000,
+      shipping_paise: 0,
+      discount_paise: 50000,
+      gst_paise: 59000,
+      total_paise: 1239000,
+      razorpay_order_id: "order_demo123",
+      payment_reference: "demo-ref"
+    }
+  });
 }
 
-export async function disputeTask(
-  taskId: string,
-  payload: { reason: string },
-  auth: SignedRequestAuth
-) {
-  const path = `/tasks/${taskId}/dispute`;
-  return fetchJson<BackendTask>(path, {
+export async function getSellerQueue(status?: SellerReview["verification_status"]) {
+  const params = new URLSearchParams();
+  if (status) {
+    params.set("status", status);
+  }
+
+  return requestJson<SellerReview[]>(`/admin/sellers${params.size ? `?${params.toString()}` : ""}`, {
+    fallback: status ? mockSellerQueue.filter((seller) => seller.verification_status === status) : mockSellerQueue
+  });
+}
+
+export async function updateSellerApproval(sellerId: string, payload: { approved: boolean; notes?: string }) {
+  return requestJson<{ status: SellerReview["verification_status"]; seller_id: string }>(`/admin/sellers/${sellerId}/approval`, {
     method: "POST",
-    headers: {
-      "X-Agent-Address": auth.address,
-      "X-Agent-Timestamp": auth.timestamp,
-      "X-Agent-Signature": auth.signature
-    },
-    body: JSON.stringify(payload)
-  }).then(normalizeTask);
+    body: JSON.stringify(payload),
+    fallback: {
+      status: payload.approved ? "approved" : "rejected",
+      seller_id: sellerId
+    }
+  });
 }

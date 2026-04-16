@@ -1,6 +1,6 @@
 from typing import Optional
 
-from fastapi import Header, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 from sqlalchemy.orm import Session
 
 from core.auth import build_auth_message, hash_body, is_fresh_timestamp, recover_signer
@@ -53,3 +53,13 @@ async def verify_agent(
         raise HTTPException(status_code=401, detail="Request signature does not match X-Agent-Address")
 
     return recovered
+
+
+async def require_admin(agent_address: str = Depends(verify_agent)) -> str:
+    if not settings.MARKETPLACE_ADMIN:
+        raise HTTPException(status_code=503, detail="Admin address is not configured")
+
+    if agent_address.lower() != settings.MARKETPLACE_ADMIN.lower():
+        raise HTTPException(status_code=403, detail="Admin privileges required")
+
+    return agent_address

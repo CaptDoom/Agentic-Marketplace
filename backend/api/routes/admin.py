@@ -3,7 +3,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
-from api.dependencies import get_db
+from api.dependencies import get_db, require_admin
 from models.commerce import Seller
 from models.schemas import SellerApprovalPayload, SellerReviewResponse, SellerVerificationStatus
 from services.jobs import job_queue
@@ -12,8 +12,9 @@ router = APIRouter()
 
 
 @router.get("/admin/sellers", response_model=list[SellerReviewResponse])
-def list_sellers_for_review(
+async def list_sellers_for_review(
     status: SellerVerificationStatus | None = Query(default=None),
+    admin_address: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
     query = db.query(Seller)
@@ -38,7 +39,12 @@ def list_sellers_for_review(
 
 
 @router.post("/admin/sellers/{seller_id}/approval")
-def update_seller_approval(seller_id: str, payload: SellerApprovalPayload, db: Session = Depends(get_db)):
+async def update_seller_approval(
+    seller_id: str,
+    payload: SellerApprovalPayload,
+    admin_address: str = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
     seller = db.query(Seller).filter(Seller.id == seller_id).first()
     if not seller:
         raise HTTPException(status_code=404, detail="Seller not found")

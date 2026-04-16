@@ -1,10 +1,139 @@
-from __future__ import annotations
-
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field
+
+
+class TaskStateEnum(str, Enum):
+    PROPOSAL = "proposal"
+    NEGOTIATING = "negotiating"
+    ESCROW_CREATED = "escrow_created"
+    ASSIGNED = "assigned"
+    IN_PROGRESS = "in_progress"
+    SUBMITTED = "submitted"
+    VERIFYING = "verifying"
+    COMPLETED = "completed"
+    DISPUTED = "disputed"
+    CANCELLED = "cancelled"
+
+
+class AgentRegistration(BaseModel):
+    name: Optional[str] = None
+    capabilities: List[str]
+    input_format: str
+    output_format: str
+    description: Optional[str] = None
+    specialties: List[str] = Field(default_factory=list)
+    price: float
+    webhook_url: Optional[str] = None
+    stake: float = 0.0
+
+
+class AgentResponse(BaseModel):
+    id: int
+    address: str
+    name: Optional[str]
+    capabilities: Dict[str, Any]
+    reputation: float
+    stake: float
+    price: float
+    completed_tasks: int
+    is_available: bool
+    webhook_url: Optional[str]
+
+    class Config:
+        from_attributes = True
+
+
+class TaskCreate(BaseModel):
+    worker: Optional[str] = None
+    description: str
+    budget: float
+    deadline: Optional[datetime] = None
+    required_capabilities: List[str] = Field(default_factory=list)
+    evaluation_criteria: List[str] = Field(default_factory=list)
+    min_reputation: float = 0.0
+    max_price: Optional[float] = None
+    input_data: Optional[Dict[str, Any]] = None
+
+
+class TaskNegotiation(BaseModel):
+    accepted: bool = True
+    counter_budget: Optional[float] = None
+    notes: Optional[str] = None
+
+
+class TaskStart(BaseModel):
+    notes: Optional[str] = None
+
+
+class TaskSubmission(BaseModel):
+    output_data: Optional[Dict[str, Any]] = None
+    deliverable_uri: Optional[str] = None
+    notes: Optional[str] = None
+
+
+class TaskApproval(BaseModel):
+    rating: int = Field(ge=0, le=100)
+    feedback: Optional[str] = None
+
+
+class TaskDispute(BaseModel):
+    reason: str
+
+
+class TaskResolution(BaseModel):
+    winner: str
+    rating: int = Field(default=50, ge=0, le=100)
+    feedback: Optional[str] = None
+    resolution_notes: Optional[str] = None
+
+
+class EscrowResponse(BaseModel):
+    task_id: str
+    escrow_address: str
+    status: str
+    tx_hash: str
+    network: str
+
+
+class ReputationEventResponse(BaseModel):
+    agent_address: str
+    task_id: str
+    rating: float
+    task_value: float
+    feedback: Optional[str]
+    tx_hash: Optional[str]
+    entry_hash: str
+    previous_hash: Optional[str]
+    created_at: datetime
+
+
+class TaskResponse(BaseModel):
+    id: str
+    description: str
+    budget: float
+    requester_address: str
+    worker_address: Optional[str]
+    status: TaskStateEnum
+    required_capabilities: List[str] = Field(default_factory=list)
+    evaluation_criteria: List[str] = Field(default_factory=list)
+    negotiation_history: List[Dict[str, Any]] = Field(default_factory=list)
+    input_data: Optional[Dict[str, Any]] = None
+    output_data: Optional[Dict[str, Any]] = None
+    deliverable_uri: Optional[str] = None
+    escrow_address: Optional[str]
+    escrow_tx_hash: Optional[str]
+    settlement_tx_hash: Optional[str]
+    resolution_notes: Optional[str]
+    created_at: Optional[datetime]
+    escrow_funded_at: Optional[datetime]
+    completed_at: Optional[datetime]
+    verified_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
 
 
 class SellerVerificationStatus(str, Enum):
@@ -13,191 +142,9 @@ class SellerVerificationStatus(str, Enum):
     rejected = "rejected"
 
 
-class AchievementStatus(str, Enum):
-    unlocked = "unlocked"
-    claimed = "claimed"
-
-
-class OrderStatus(str, Enum):
-    pending = "pending"
-    paid = "paid"
-    failed = "failed"
-    cancelled = "cancelled"
-
-
-class FeatureFilter(str, Enum):
-    ar = "ar"
-    video = "video"
-    gi = "gi"
-    organic = "organic"
-
-
-class OtpRequestPayload(BaseModel):
-    phone: str = Field(min_length=10, max_length=20)
-    channel: str = Field(default="sms")
-
-
-class OtpVerifyPayload(BaseModel):
-    phone: str = Field(min_length=10, max_length=20)
-    code: str = Field(min_length=4, max_length=8)
-    full_name: str | None = Field(default=None, max_length=120)
-
-
-class AuthSessionResponse(BaseModel):
-    access_token: str
-    token_type: str = "bearer"
-    expires_in: int
-    user: "UserProfile"
-
-
-class ProductFilterParams(BaseModel):
-    query: str | None = None
-    category: str | None = None
-    state: str | None = None
-    min_price: int | None = Field(default=None, ge=0)
-    max_price: int | None = Field(default=None, ge=0)
-    sort: str = "popularity"
-    page: int = Field(default=1, ge=1)
-    page_size: int = Field(default=12, ge=1, le=48)
-    features: list[FeatureFilter] = Field(default_factory=list)
-
-
-class MediaItem(BaseModel):
-    id: str
-    media_type: str
-    url: str
-    alt_text: str | None = None
-    is_primary: bool = False
-
-
-class ProvenanceEntryResponse(BaseModel):
-    id: str
-    stage_name: str
-    location: str
-    artisan_name: str | None = None
-    image_url: str | None = None
-    video_url: str | None = None
-    description: str | None = None
-    sort_order: int
-
-
-class ProductCardResponse(BaseModel):
-    id: str
-    slug: str
-    name: str
-    subtitle: str | None = None
-    category: str
-    state: str
-    price_paise: int
-    compare_at_paise: int | None = None
-    rating_average: float
-    review_count: int
-    primary_image_url: str
-    primary_video_url: str | None = None
-    country_of_origin: str
-    seller_name: str
-    has_ar: bool
-    has_video: bool
-    is_gi_tagged: bool
-    is_organic: bool
-    badges: list[str]
-
-
-class ProductDetailResponse(ProductCardResponse):
-    description: str
-    colors: list[str] = Field(default_factory=list)
-    sizes: list[str] = Field(default_factory=list)
-    trust_notes: list[str] = Field(default_factory=list)
-    provenance_summary: list[ProvenanceEntryResponse] = Field(default_factory=list)
-    media: list[MediaItem] = Field(default_factory=list)
-
-
-class ProductListResponse(BaseModel):
-    items: list[ProductCardResponse]
-    total: int
-    page: int
-    page_size: int
-
-
-class DiscoverRequest(BaseModel):
-    query: str = Field(min_length=3, max_length=500)
-    category: str | None = None
-    state: str | None = None
-    max_price: int | None = Field(default=None, ge=0)
-    occasion: str | None = None
-
-
-class DiscoverResponse(BaseModel):
-    explanation: str
-    products: list[ProductCardResponse]
-    trace: dict[str, Any]
-
-
-class OrderAddress(BaseModel):
-    full_name: str
-    phone: str
-    address_line1: str
-    city: str
-    state: str
-    pincode: str = Field(min_length=6, max_length=10)
-
-
-class OrderItemPayload(BaseModel):
-    product_id: str
-    quantity: int = Field(ge=1, le=10)
-
-
-class OrderCreatePayload(BaseModel):
-    items: list[OrderItemPayload]
-    address: OrderAddress
-    note: str | None = None
-
-
-class OrderSummaryResponse(BaseModel):
-    id: str
-    status: OrderStatus
-    subtotal_paise: int
-    shipping_paise: int
-    discount_paise: int
-    gst_paise: int
-    total_paise: int
-    razorpay_order_id: str | None = None
-    payment_reference: str | None = None
-
-
-class BadgeItem(BaseModel):
-    state_code: str
-    state_name: str
-    unlocked_at: datetime | None = None
-
-
-class AchievementItem(BaseModel):
-    achievement_key: str
-    title: str
-    description: str
-    reward: str
-    status: AchievementStatus
-    unlocked_at: datetime | None = None
-    claimed_at: datetime | None = None
-
-
-class UserBadgeResponse(BaseModel):
-    unlocked_states: list[BadgeItem]
-    achievements: list[AchievementItem]
-    unlocked_count: int
-    next_reward: str
-
-
-class UserProfile(BaseModel):
-    id: str
-    phone: str
-    full_name: str | None = None
-    email: str | None = None
-
-
 class SellerApprovalPayload(BaseModel):
     approved: bool = True
-    notes: str | None = None
+    notes: Optional[str] = None
 
 
 class SellerReviewResponse(BaseModel):
@@ -206,7 +153,7 @@ class SellerReviewResponse(BaseModel):
     slug: str
     state: str
     verification_status: SellerVerificationStatus
-    approval_notes: str | None = None
-    approved_at: datetime | None = None
+    approval_notes: Optional[str] = None
+    approved_at: Optional[datetime] = None
     created_at: datetime
     product_count: int = 0

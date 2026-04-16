@@ -3,7 +3,7 @@ import json
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import agents, search, stats, tasks
+from api.routes import admin, agents, search, stats, tasks
 from core.config import settings
 from core.database import init_db
 from services.realtime import realtime_manager
@@ -24,6 +24,7 @@ app.include_router(search.router, prefix="/api/v1/agents", tags=["Search"])
 app.include_router(agents.router, prefix="/api/v1/agents", tags=["Agents"])
 app.include_router(tasks.router, prefix="/api/v1/tasks", tags=["Tasks"])
 app.include_router(stats.router, prefix="/api/v1/stats", tags=["Stats"])
+app.include_router(admin.router, prefix="/api/v1", tags=["Admin"])
 
 
 @app.websocket("/ws/agents/{agent_id}")
